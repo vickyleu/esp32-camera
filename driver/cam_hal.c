@@ -397,7 +397,10 @@ static void cam_task(void *arg)
                         } else if (!cam_obj->jpeg_mode) {
                             if (frame_buffer_event->len != cam_obj->fb_size) {
                                 cam_obj->frames[frame_pos].en = 1;
-                                ESP_CAMERA_ETS_PRINTF(DRAM_STR("cam_hal: FB-SIZE: %u != %u\r\n"), frame_buffer_event->len, (unsigned) cam_obj->fb_size);
+                                static uint32_t fb_size_warn_cnt = 0;
+                                if (fb_size_warn_cnt++ % 2000 == 0) {
+                                    ESP_CAMERA_ETS_PRINTF(DRAM_STR("cam_hal: FB-SIZE: %u != %u (x%lu)\r\n"), frame_buffer_event->len, (unsigned) cam_obj->fb_size, (unsigned long)fb_size_warn_cnt);
+                                }
                             }
                         }
                         //send frame

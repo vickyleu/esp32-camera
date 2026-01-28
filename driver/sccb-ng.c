@@ -225,11 +225,19 @@ uint8_t SCCB_Read(uint8_t slv_addr, uint8_t reg)
     i2c_master_dev_handle_t dev_handle = *(get_handle_from_address(slv_addr));
 
     uint8_t tx_buffer[1];
-    uint8_t rx_buffer[1];
+    uint8_t rx_buffer[1] = {0};
 
     tx_buffer[0] = reg;
 
-    esp_err_t ret = i2c_master_transmit_receive(dev_handle, tx_buffer, 1, rx_buffer, 1, TIMEOUT_MS);
+    esp_err_t ret = ESP_FAIL;
+    // Retry up to 3 times for unstable I2C communication
+    for (int retry = 0; retry < 3; retry++) {
+        ret = i2c_master_transmit_receive(dev_handle, tx_buffer, 1, rx_buffer, 1, TIMEOUT_MS);
+        if (ret == ESP_OK) {
+            break;
+        }
+        vTaskDelay(5 / portTICK_PERIOD_MS); // Small delay before retry
+    }
 
     if (ret != ESP_OK)
     {
@@ -247,7 +255,15 @@ int SCCB_Write(uint8_t slv_addr, uint8_t reg, uint8_t data)
     tx_buffer[0] = reg;
     tx_buffer[1] = data;
 
-    esp_err_t ret = i2c_master_transmit(dev_handle, tx_buffer, 2, TIMEOUT_MS);
+    esp_err_t ret = ESP_FAIL;
+    // Retry up to 3 times for unstable I2C communication
+    for (int retry = 0; retry < 3; retry++) {
+        ret = i2c_master_transmit(dev_handle, tx_buffer, 2, TIMEOUT_MS);
+        if (ret == ESP_OK) {
+            break;
+        }
+        vTaskDelay(5 / portTICK_PERIOD_MS); // Small delay before retry
+    }
 
     if (ret != ESP_OK)
     {

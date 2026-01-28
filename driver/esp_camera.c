@@ -20,6 +20,14 @@
 #include "freertos/task.h"
 #include "driver/gpio.h"
 #include "esp_system.h"
+#if CONFIG_IDF_TARGET_ESP32S3
+#include "soc/lcd_cam_struct.h"
+#include "soc/gpio_sig_map.h"
+#include "soc/io_mux_reg.h"
+#include "soc/gpio_periph.h"
+#include "hal/clk_gate_ll.h"
+#include "esp_rom_gpio.h"
+#endif
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "sensor.h"
@@ -178,8 +186,30 @@ static esp_err_t camera_probe(const camera_config_t *config, camera_model_t *out
     }
 
     if (config->pin_xclk >= 0) {
-        ESP_LOGD(TAG, "Enabling XCLK output");
+        ESP_LOGI(TAG, "Enabling XCLK output on GPIO %d", config->pin_xclk);
         CAMERA_ENABLE_OUT_CLOCK(config);
+#if CONFIG_IDF_TARGET_ESP32S3
+        // ESP32-S3: LCD_CAM module generates XCLK, need to enable it before I2C probe
+        // Enable LCD_CAM peripheral
+        if (!periph_ll_periph_enabled(PERIPH_LCD_CAM_MODULE)) {
+            periph_ll_disable_clk_set_rst(PERIPH_LCD_CAM_MODULE);
+            periph_ll_enable_clk_clear_rst(PERIPH_LCD_CAM_MODULE);
+        }
+        // Configure XCLK output (same as ll_cam_set_pin)
+        PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[config->pin_xclk], PIN_FUNC_GPIO);
+        gpio_set_direction(config->pin_xclk, GPIO_MODE_OUTPUT);
+        gpio_set_pull_mode(config->pin_xclk, GPIO_FLOATING);
+        // Configure LCD_CAM clock
+        LCD_CAM.cam_ctrl.cam_clkm_div_b = 0;
+        LCD_CAM.cam_ctrl.cam_clkm_div_a = 0;
+        LCD_CAM.cam_ctrl.cam_clkm_div_num = 160000000 / config->xclk_freq_hz;
+        LCD_CAM.cam_ctrl.cam_clk_sel = 2; // CLK160 (not 3 which is no clock)
+        LCD_CAM.cam_ctrl.cam_update = 1;
+        // Route XCLK to GPIO via matrix
+        esp_rom_gpio_connect_out_signal(config->pin_xclk, CAM_CLK_IDX, false, false);
+        ESP_LOGI(TAG, "XCLK configured: %d MHz on GPIO %d", config->xclk_freq_hz / 1000000, config->pin_xclk);
+        vTaskDelay(50 / portTICK_PERIOD_MS); // Wait for clock to stabilize and camera to wake up
+#endif
     }
 
     if (config->pin_sccb_sda != -1) {
@@ -222,8 +252,25 @@ static esp_err_t camera_probe(const camera_config_t *config, camera_model_t *out
         vTaskDelay(10 / portTICK_PERIOD_MS);
     }
 
-    ESP_LOGD(TAG, "Searching for camera address");
+    ESP_LOGI(TAG, "Searching for camera address");
     vTaskDelay(10 / portTICK_PERIOD_MS);
+
+    // Full I2C bus scan for debugging
+    ESP_LOGI(TAG, "=== I2C Bus Scan (0x00-0x7F) ===");
+    int devices_found = 0;
+    for (uint8_t addr = 0x03; addr < 0x78; addr++) {
+        if (SCCB_Probe(addr) == ESP_OK) {
+            ESP_LOGI(TAG, "  [FOUND] Device at 0x%02x", addr);
+            devices_found++;
+        }
+    }
+    if (devices_found == 0) {
+        ESP_LOGW(TAG, "  No I2C devices found on bus!");
+        ESP_LOGW(TAG, "  Check: 1) Camera module connection  2) Power supply  3) Pull-up resistors");
+    } else {
+        ESP_LOGI(TAG, "  Total devices found: %d", devices_found);
+    }
+    ESP_LOGI(TAG, "=== End I2C Bus Scan ===");
 
     int camera_model_id;
     uint8_t slv_addr = 0x0;
@@ -233,10 +280,13 @@ static esp_err_t camera_probe(const camera_config_t *config, camera_model_t *out
      */
     for(camera_model_id = 0; *out_camera_model == CAMERA_NONE && camera_model_id < CAMERA_MODEL_MAX ; camera_model_id++) {
         slv_addr = camera_sensor[camera_model_id].sccb_addr;
+        ESP_LOGI(TAG, "Probing sensor %s at 0x%02x", camera_sensor[camera_model_id].name, slv_addr);
 
         if (ESP_OK != SCCB_Probe(slv_addr)) {
+            ESP_LOGW(TAG, "  -> No response at 0x%02x", slv_addr);
             continue;
         }
+        ESP_LOGI(TAG, "  -> Found device at 0x%02x", slv_addr);
 
         s_state->sensor.slv_addr = slv_addr;
         s_state->sensor.xclk_freq_hz = config->xclk_freq_hz;
